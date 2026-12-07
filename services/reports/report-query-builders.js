@@ -10,7 +10,8 @@ import {
   parseProductCategories,
   parseSchemeCategories,
   parseIssuerNames,
-  parseSchemeNames
+  parseSchemeNames,
+  parseTxnTypes
 } from '../../utils/query-list.js'
 import { buildReceiptScopeFilter, appendReceiptStatusFilter } from './receipt-scope-filter.js'
 
@@ -49,6 +50,51 @@ export function appendReceiptContentFilters(filterConditions, bindVars, query) {
   if (schemeCategories.length > 0) {
     filterConditions.push(`(${MF_SCHEME_CATEGORY_AQL} IN @scheme_categories)`)
     bindVars.scheme_categories = schemeCategories
+  }
+
+  const txnTypes = parseTxnTypes(query)
+  if (txnTypes.length > 0) {
+    const hasSwitch = txnTypes.some((t) => {
+      const s = String(t).trim().toLowerCase()
+      return s === 'switch' || s === 'switch over' || s === 'switchover' || s === 'switch_over' || s === 'switch-over'
+    })
+
+    const expandedTypes = new Set()
+    for (const t of txnTypes) {
+      const s = String(t).trim().toLowerCase()
+      if (s === 'switch' || s === 'switch over' || s === 'switchover' || s === 'switch_over' || s === 'switch-over') {
+        expandedTypes.add('switch over')
+        expandedTypes.add('switch')
+        expandedTypes.add('switchover')
+        expandedTypes.add('switch_over')
+        expandedTypes.add('switch-over')
+      } else {
+        expandedTypes.add(s)
+      }
+    }
+
+    bindVars.txn_types = Array.from(expandedTypes)
+
+    const canonicalTxnExpr = `LOWER(TRIM(TO_STRING(
+      (receipt.transaction != null && receipt.transaction.type != null && receipt.transaction.type != "")
+        ? receipt.transaction.type
+        : ((receipt.txn_type != null && receipt.txn_type != "") ? receipt.txn_type
+        : ((receipt.transaction_type != null && receipt.transaction_type != "") ? receipt.transaction_type : receipt.mode))
+    )))`
+
+    if (hasSwitch) {
+      filterConditions.push(`(
+        ${canonicalTxnExpr} IN @txn_types
+        OR (receipt.transaction != null && receipt.transaction.switch_over != null)
+        OR (receipt.switch_to_scheme_name != null && receipt.switch_to_scheme_name != "")
+        OR (receipt.transaction != null && receipt.transaction.type IN ["Switch Over", "Switch", "SwitchOver", "SWITCH_OVER", "switch_over", "switch"])
+        OR (receipt.txn_type IN ["Switch Over", "Switch", "SwitchOver", "SWITCH_OVER", "switch_over", "switch"])
+        OR (receipt.transaction_type IN ["Switch Over", "Switch", "SwitchOver", "SWITCH_OVER", "switch_over", "switch"])
+        OR (receipt.mode IN ["Switch Over", "Switch", "SwitchOver", "SWITCH_OVER", "switch_over", "switch"])
+      )`)
+    } else {
+      filterConditions.push(`(${canonicalTxnExpr} IN @txn_types)`)
+    }
   }
 
   const issuerNames = parseIssuerNames(query).map((s) => String(s).trim().toLowerCase())

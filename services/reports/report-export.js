@@ -309,11 +309,22 @@ function drawPdfTable(doc, headers, rows, { sectionTitle = '' } = {}) {
     doc.y = y
   }
 
+  const formatPdfCell = (header, val) => {
+    if (val == null || val === '') return ''
+    if (pdfNumericHeader(header)) {
+      const num = Number(val)
+      if (Number.isFinite(num)) {
+        return Math.round(num).toLocaleString('en-IN', { maximumFractionDigits: 0 })
+      }
+    }
+    return String(val)
+  }
+
   const drawDataRow = (row) => {
     const fontSize = 7
     doc.font('Helvetica').fontSize(fontSize)
     const colHeights = headers.map((header, index) => {
-      const txt = row[index] == null ? '' : String(row[index])
+      const txt = formatPdfCell(header, row[index])
       return doc.heightOfString(txt, {
         width: colWidths[index] - cellPaddingX * 2,
         align: pdfNumericHeader(header) ? 'right' : 'left'
@@ -327,7 +338,7 @@ function drawPdfTable(doc, headers, rows, { sectionTitle = '' } = {}) {
       const width = colWidths[index]
       doc.rect(x, y, width, rowHeight).stroke(borderColor)
       doc.fillColor('#000000')
-      const txt = row[index] == null ? '' : String(row[index])
+      const txt = formatPdfCell(header, row[index])
       doc.text(txt, x + cellPaddingX, y + cellPaddingY, {
         width: width - cellPaddingX * 2,
         align: pdfNumericHeader(header) ? 'right' : 'left'
@@ -505,6 +516,46 @@ export async function sendMisSummaryPdfReport(res, filenameBase, data, meta) {
   const sections = buildMisSummarySections(data)
   sections.forEach((section, index) => {
     if (index > 0) doc.moveDown(0.8)
+    drawPdfTable(doc, section.headers, section.rows, { sectionTitle: section.title })
+  })
+  doc.end()
+}
+
+export async function sendNfoReportAllXlsxReport(res, filenameBase, sections, meta) {
+  const stamp = new Date().toISOString().split('T')[0]
+  const workbook = new ExcelJS.Workbook()
+
+  for (const section of sections) {
+    const sheetName = (section.sheetName || section.title).replace(/[\\/*?:[\]]/g, ' ').slice(0, 31)
+    const sheet = workbook.addWorksheet(sheetName)
+    const headerRowIndex = appendXlsxHeaderBlock(sheet, { ...meta, reportTitle: `NFO Report – ${section.title}` })
+    styleXlsxHeaderRow(sheet, headerRowIndex, section.headers)
+    for (const row of section.rows) sheet.addRow(row)
+  }
+
+  const buf = await workbook.xlsx.writeBuffer()
+  res.setHeader(
+    'Content-Type',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  )
+  res.setHeader('Content-Disposition', `attachment; filename="${filenameBase}_${stamp}.xlsx"`)
+  res.send(Buffer.from(buf))
+}
+
+export async function sendNfoReportAllPdfReport(res, filenameBase, sections, meta) {
+  const stamp = new Date().toISOString().split('T')[0]
+  res.setHeader('Content-Type', 'application/pdf')
+  res.setHeader('Content-Disposition', `attachment; filename="${filenameBase}_${stamp}.pdf"`)
+
+  const doc = new PDFDocument({ size: 'A4', layout: 'landscape', margin: 28 })
+  doc.pipe(res)
+  drawPdfHeader(doc, meta)
+
+  sections.forEach((section, index) => {
+    if (index > 0) {
+      doc.addPage({ size: 'A4', layout: 'landscape', margin: 28 })
+      drawPdfHeader(doc, { ...meta, reportTitle: `NFO Report – ${section.title}` })
+    }
     drawPdfTable(doc, section.headers, section.rows, { sectionTitle: section.title })
   })
   doc.end()
