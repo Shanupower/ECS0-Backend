@@ -1,4 +1,5 @@
 import { q } from '../../config/database.js'
+import { transactionDateExprAql } from '../../utils/date-basis.js'
 import { CC_AQL, INV_AMOUNT_AQL, SI_AQL } from '../../utils/receipt-aggregates.js'
 import {
   BOND_ISSUE_DATE_AQL,
@@ -137,6 +138,7 @@ export async function runMisTransactions(user, query) {
     LIMIT @offset, @limit
     RETURN {
       date: ${dateExpr},
+      transaction_date: SUBSTRING(TO_STRING(${transactionDateExprAql()}), 0, 10),
       branch: ${BRANCH_NAME_AQL},
       receipt_number: receipt.receipt_no,
       receipt_id: receipt._key,
@@ -210,7 +212,8 @@ export function misTransactionExportHeaders() {
     'Application Number',
     'RM Code',
     'Product Category',
-    'Status'
+    'Status',
+    'Transaction Date'
   ]
 }
 
@@ -230,6 +233,7 @@ export function misTransactionRowToArray(r) {
     r.application_number ?? '',
     r.emp_code ?? '',
     r.product_category ?? '',
-    r.status ?? ''
+    r.status ?? '',
+    r.transaction_date ?? ''
   ]
 }
