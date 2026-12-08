@@ -26,6 +26,7 @@ import {
 } from '../services/receipt-stage-engine.js'
 import { getAppConfig } from './app-config.js'
 import { evaluateReceiptCCSI } from '../services/cc-si-engine.js'
+import { computeBondMaturityDate } from '../services/reports/report-date-helpers.js'
 
 function normalizeTenureUnit(u) {
   const v = String(u || '').trim().toLowerCase()
@@ -686,6 +687,18 @@ router.post('/', requireAuth, uploadMultiple, async (req, res) => {
 
     // Bond/NCD Details
     if (productCategory === 'BOND' || productCategory === 'NCD') {
+      const parsedBondTenure = d.bond_tenure_months != null && d.bond_tenure_months !== ''
+        ? Number(d.bond_tenure_months)
+        : null
+      const validBondTenure = parsedBondTenure != null && Number.isFinite(parsedBondTenure) && parsedBondTenure > 0
+        ? parsedBondTenure
+        : null
+      const computedBondMaturity = validBondTenure != null
+        ? computeBondMaturityDate(date, validBondTenure)
+        : null
+      const resolvedBondMaturity =
+        computedBondMaturity || d.bond_maturity_date || d.renewalDueDate || d.renewal_due_date || null
+
       productDetails.bond = {
         issuer: {
           key: d.bond_issuer_key || null,
@@ -701,10 +714,8 @@ router.post('/', requireAuth, uploadMultiple, async (req, res) => {
           coupon_rate: d.bond_coupon_rate || d.roi || d.roi_percent || null,
           face_value: d.bond_face_value || null,
           issue_date: d.bond_issue_date || null,
-          maturity_date: d.bond_maturity_date || d.renewalDueDate || d.renewal_due_date || null,
-          tenure_months: d.bond_tenure_months != null && d.bond_tenure_months !== ''
-            ? Number(d.bond_tenure_months)
-            : null
+          maturity_date: resolvedBondMaturity,
+          tenure_months: validBondTenure
         },
         transaction: {
           type: d.bond_transaction_type || d.txn_type || null,
@@ -2085,7 +2096,7 @@ router.patch('/:id', requireAuth, async (req, res) => {
     }
   }
 
-  if ((receiptProductCategory === 'BOND' || receiptProductCategory === 'NCD') && hasOwn('bond_tenure_months')) {
+  if ((receiptProductCategory === 'BOND' || receiptProductCategory === 'NCD') && (hasOwn('bond_tenure_months') || hasOwn('date') || hasOwn('bond_maturity_date'))) {
     const basePd =
       updates.product_details && typeof updates.product_details === 'object'
         ? updates.product_details
@@ -2094,10 +2105,34 @@ router.patch('/:id', requireAuth, async (req, res) => {
           : {})
     const bond = { ...(basePd.bond && typeof basePd.bond === 'object' ? basePd.bond : {}) }
     const instrument = { ...(bond.instrument && typeof bond.instrument === 'object' ? bond.instrument : {}) }
-    const tm = Number(d.bond_tenure_months)
-    instrument.tenure_months = Number.isFinite(tm) ? tm : null
+
+    if (hasOwn('bond_tenure_months')) {
+      const tm = Number(d.bond_tenure_months)
+      const validTm = Number.isFinite(tm) && tm > 0 ? tm : null
+      instrument.tenure_months = validTm
+      updates.bond_tenure_months = validTm
+    }
+
+    const effectiveReceiptDate = hasOwn('date') ? d.date : existingReceipt.date
+    const effectiveTenure = instrument.tenure_months ?? existingReceipt.bond_tenure_months
+    if (hasOwn('bond_maturity_date')) {
+      instrument.maturity_date = d.bond_maturity_date || null
+    } else if (effectiveTenure != null && Number(effectiveTenure) > 0) {
+      const computedMat = computeBondMaturityDate(effectiveReceiptDate, effectiveTenure)
+      if (computedMat) {
+        instrument.maturity_date = computedMat
+        updates.bond_maturity_date = computedMat
+        updates.renewal_due_date = computedMat
+        const currentBondDetails = (updates.bond_details && typeof updates.bond_details === 'object')
+          ? updates.bond_details
+          : ((existingReceipt.bond_details && typeof existingReceipt.bond_details === 'object') ? existingReceipt.bond_details : null)
+        if (currentBondDetails) {
+          updates.bond_details = { ...currentBondDetails, maturity_date: computedMat }
+        }
+      }
+    }
+
     updates.product_details = { ...basePd, bond: { ...bond, instrument: { ...instrument } } }
-    updates.bond_tenure_months = Number.isFinite(tm) ? tm : null
     updates.pdf_data = null
   }
 
@@ -2616,6 +2651,38 @@ const updateReceiptHandler = async (req, res) => {
       cc_si_rule_label: ccSiRuleLabel,
       pdf_data: null,
       pdf_generated_at: null
+    }
+
+    if (String(productCategory || '').toUpperCase() === 'BOND' || String(productCategory || '').toUpperCase() === 'NCD') {
+      const effectiveReceiptDate = d.date || receipt.date
+      const rawTenure = d.bond_tenure_months !== undefined
+        ? d.bond_tenure_months
+        : (receipt.product_details?.bond?.instrument?.tenure_months ?? receipt.bond_tenure_months)
+      const parsedTenure = rawTenure != null && rawTenure !== '' ? Number(rawTenure) : null
+      const validTenure = parsedTenure != null && Number.isFinite(parsedTenure) && parsedTenure > 0 ? parsedTenure : null
+      const computedMat = validTenure != null ? computeBondMaturityDate(effectiveReceiptDate, validTenure) : null
+      const maturityToSet = d.bond_maturity_date && d.bond_tenure_months === undefined && d.date === undefined
+        ? d.bond_maturity_date
+        : (computedMat || d.bond_maturity_date || receipt.product_details?.bond?.instrument?.maturity_date || receipt.bond_maturity_date || null)
+
+      const basePd = (updates.product_details && typeof updates.product_details === 'object')
+        ? updates.product_details
+        : ((receipt.product_details && typeof receipt.product_details === 'object') ? receipt.product_details : {})
+      const bond = { ...(basePd.bond && typeof basePd.bond === 'object' ? basePd.bond : {}) }
+      const instrument = { ...(bond.instrument && typeof bond.instrument === 'object' ? bond.instrument : {}) }
+      if (d.bond_tenure_months !== undefined) {
+        instrument.tenure_months = validTenure
+        updates.bond_tenure_months = validTenure
+      }
+      if (maturityToSet) {
+        instrument.maturity_date = maturityToSet
+        updates.bond_maturity_date = maturityToSet
+        updates.renewal_due_date = maturityToSet
+        if (receipt.bond_details && typeof receipt.bond_details === 'object') {
+          updates.bond_details = { ...receipt.bond_details, ...(updates.bond_details || {}), maturity_date: maturityToSet }
+        }
+      }
+      updates.product_details = { ...basePd, bond: { ...bond, instrument } }
     }
 
     const updateRows = await q(`

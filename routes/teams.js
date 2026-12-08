@@ -256,6 +256,58 @@ router.post('/', requireAuth, requireRole('admin'), async (req, res) => {
   }
 })
 
+async function syncOpenApprovalTasksForTeam(teamKey, prevTeam, nextTeam) {
+  const openTasks = await q(`
+    FOR tk IN tasks
+      FILTER tk.team_id == @k AND tk.kind == 'receipt_approval'
+      FILTER tk.status NOT IN ['done', 'cancelled']
+      RETURN { _key: tk._key }
+  `, { k: String(teamKey) })
+  if (!openTasks.length) return
+
+  const nextLead = nextTeam.lead_user_id ? String(nextTeam.lead_user_id) : null
+  const nextMembers = [...new Set((nextTeam.member_ids || []).map(String).filter(Boolean))]
+  const nextWatchers = nextMembers.filter((id) => id !== nextLead)
+  const allTeamMemberIds = [...new Set([nextLead, ...nextWatchers].filter(Boolean))]
+
+  const prevMembers = new Set([
+    ...(Array.isArray(prevTeam?.member_ids) ? prevTeam.member_ids.map(String) : []),
+    ...(prevTeam?.lead_user_id ? [String(prevTeam.lead_user_id)] : [])
+  ])
+  const removedMembers = [...prevMembers].filter((id) => !allTeamMemberIds.includes(id))
+
+  const ts = now()
+  await q(`
+    FOR tk IN tasks
+      FILTER tk.team_id == @k AND tk.kind == 'receipt_approval'
+      FILTER tk.status NOT IN ['done', 'cancelled']
+      UPDATE tk WITH {
+        assignee_id: @lead,
+        watchers: @watchers,
+        updated_at: @ts
+      } IN tasks
+  `, { k: String(teamKey), lead: nextLead, watchers: nextWatchers, ts })
+
+  const watchersCol = getCollection('task_watchers')
+  const taskKeys = openTasks.map((t) => String(t._key))
+  for (const taskKey of taskKeys) {
+    for (const uid of allTeamMemberIds) {
+      try {
+        await watchersCol.save({ task_key: taskKey, user_id: uid, added_at: ts })
+      } catch (err) {
+        if (err?.errorNum !== 1210) console.warn('[teams] sync watcher save warn:', err.message)
+      }
+    }
+  }
+  if (removedMembers.length) {
+    await q(`
+      FOR w IN task_watchers
+        FILTER w.task_key IN @taskKeys AND w.user_id IN @removed
+        REMOVE w IN task_watchers
+    `, { taskKeys, removed: removedMembers })
+  }
+}
+
 router.patch('/:key', requireAuth, requireRole('admin'), async (req, res) => {
   try {
     await ensureReady()
@@ -283,6 +335,15 @@ router.patch('/:key', requireAuth, requireRole('admin'), async (req, res) => {
       updated_at: now(),
       updated_by: req.user?.sub || null
     })
+
+    // Keep already-open receipt_approval tasks' assignee + watchers in sync
+    // with the updated team roster.
+    try {
+      await syncOpenApprovalTasksForTeam(key, existing, doc)
+    } catch (syncErr) {
+      console.warn('[teams] open approval task sync warn:', syncErr.message)
+    }
+
     const full = (await q('FOR t IN teams FILTER t._key == @k LIMIT 1 RETURN t', { k: key }))[0]
     res.json({ id: full._key, ...full })
   } catch (err) {

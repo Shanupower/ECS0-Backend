@@ -207,3 +207,21 @@ export const FD_TENURE_DISPLAY_AQL = `(
       : CONCAT(TO_STRING(tenure_val), " months"))
     : null
 )[0]`
+
+export const BOND_TENURE_MONTHS_AQL = `(
+  (receipt.product_details != null && receipt.product_details.bond != null && receipt.product_details.bond.instrument != null && receipt.product_details.bond.instrument.tenure_months != null && TO_STRING(receipt.product_details.bond.instrument.tenure_months) != "")
+    ? TO_NUMBER(receipt.product_details.bond.instrument.tenure_months)
+    : ((receipt.bond_tenure_months != null && TO_STRING(receipt.bond_tenure_months) != "")
+      ? TO_NUMBER(receipt.bond_tenure_months)
+      : null)
+)`
+
+export const BOND_ISSUE_DATE_AQL = `(
+  (receipt.product_details != null && receipt.product_details.bond != null && receipt.product_details.bond.instrument != null && receipt.product_details.bond.instrument.issue_date != null && TO_STRING(receipt.product_details.bond.instrument.issue_date) != "")
+    ? receipt.product_details.bond.instrument.issue_date
+    : ((receipt.bond_details != null && receipt.bond_details.issue_date != null && TO_STRING(receipt.bond_details.issue_date) != "")
+      ? receipt.bond_details.issue_date
+      : ((receipt.bond_issue_date != null && TO_STRING(receipt.bond_issue_date) != "")
+        ? receipt.bond_issue_date
+        : null))
+)`

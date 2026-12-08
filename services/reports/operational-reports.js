@@ -2,6 +2,8 @@ import { q } from '../../config/database.js'
 import { effectiveDateExprAql, normalizeDateForCompareAql } from '../../utils/date-basis.js'
 import { CC_AQL, INV_AMOUNT_AQL, SI_AQL } from '../../utils/receipt-aggregates.js'
 import {
+  BOND_ISSUE_DATE_AQL,
+  BOND_TENURE_MONTHS_AQL,
   BRANCH_CODE_AQL,
   CATEGORY_AQL,
   CLIENT_ADDRESS_AQL,
@@ -87,31 +89,52 @@ const PAN_AQL = `((receipt.investor != null && receipt.investor.pan != null) ? r
 const CLIENT_PHONE_AQL = `((receipt.investor != null && receipt.investor.mobile != null && TO_STRING(receipt.investor.mobile) != "") ? receipt.investor.mobile : receipt.phone)`
 const CLIENT_EMAIL_AQL = `((receipt.investor != null && receipt.investor.email != null && TO_STRING(receipt.investor.email) != "") ? receipt.investor.email : receipt.email)`
 const STATUS_AQL = RECEIPT_STATUS_BUCKET_AQL
+const BOND_COMPUTED_MATURITY_DATE_AQL = `(
+  (${BOND_TENURE_MONTHS_AQL} != null && ${BOND_TENURE_MONTHS_AQL} > 0 && LENGTH(SUBSTRING(TO_STRING(${effectiveDateExprAql('receipt')}), 0, 10)) == 10)
+    ? SUBSTRING(DATE_ADD(SUBSTRING(TO_STRING(${effectiveDateExprAql('receipt')}), 0, 10), ROUND(${BOND_TENURE_MONTHS_AQL}), "months"), 0, 10)
+    : null
+)`
 export const MATURITY_DATE_AQL = `(
   (receipt.product_details != null && receipt.product_details.fd != null && receipt.product_details.fd.maturity != null && receipt.product_details.fd.maturity.date != null)
     ? receipt.product_details.fd.maturity.date
     : (receipt.fd_maturity_date != null && TO_STRING(receipt.fd_maturity_date) != "")
       ? receipt.fd_maturity_date
-      : (receipt.product_details != null && receipt.product_details.bond != null && receipt.product_details.bond.instrument != null && receipt.product_details.bond.instrument.maturity_date != null)
+      : (receipt.product_details != null && receipt.product_details.bond != null && receipt.product_details.bond.instrument != null && receipt.product_details.bond.instrument.maturity_date != null && TO_STRING(receipt.product_details.bond.instrument.maturity_date) != "")
         ? receipt.product_details.bond.instrument.maturity_date
         : (receipt.bond_maturity_date != null && TO_STRING(receipt.bond_maturity_date) != "")
           ? receipt.bond_maturity_date
-          : (receipt.product_details != null && receipt.product_details.insurance != null && receipt.product_details.insurance.coverage != null && receipt.product_details.insurance.coverage.maturity_date != null && TO_STRING(receipt.product_details.insurance.coverage.maturity_date) != "")
-            ? receipt.product_details.insurance.coverage.maturity_date
-            : (receipt.insurance_maturity_date != null && TO_STRING(receipt.insurance_maturity_date) != "")
-              ? receipt.insurance_maturity_date
-              : (receipt.insurance_renewal_date != null && TO_STRING(receipt.insurance_renewal_date) != "")
-                ? receipt.insurance_renewal_date
-                : (receipt.product_details != null && receipt.product_details.insurance != null && receipt.product_details.insurance.policy != null && receipt.product_details.insurance.policy.renewal_date != null && TO_STRING(receipt.product_details.insurance.policy.renewal_date) != "")
-                  ? receipt.product_details.insurance.policy.renewal_date
-                  : (receipt.renewal_due_date != null && TO_STRING(receipt.renewal_due_date) != "")
-                    ? receipt.renewal_due_date
-                    : null
+          : (${BOND_COMPUTED_MATURITY_DATE_AQL} != null)
+            ? ${BOND_COMPUTED_MATURITY_DATE_AQL}
+            : (receipt.product_details != null && receipt.product_details.insurance != null && receipt.product_details.insurance.coverage != null && receipt.product_details.insurance.coverage.maturity_date != null && TO_STRING(receipt.product_details.insurance.coverage.maturity_date) != "")
+              ? receipt.product_details.insurance.coverage.maturity_date
+              : (receipt.insurance_maturity_date != null && TO_STRING(receipt.insurance_maturity_date) != "")
+                ? receipt.insurance_maturity_date
+                : (receipt.insurance_renewal_date != null && TO_STRING(receipt.insurance_renewal_date) != "")
+                  ? receipt.insurance_renewal_date
+                  : (receipt.product_details != null && receipt.product_details.insurance != null && receipt.product_details.insurance.policy != null && receipt.product_details.insurance.policy.renewal_date != null && TO_STRING(receipt.product_details.insurance.policy.renewal_date) != "")
+                    ? receipt.product_details.insurance.policy.renewal_date
+                    : (receipt.renewal_due_date != null && TO_STRING(receipt.renewal_due_date) != "")
+                      ? receipt.renewal_due_date
+                      : null
 )`
 export const MATURITY_AMOUNT_AQL = `(
   (receipt.product_details != null && receipt.product_details.fd != null && receipt.product_details.fd.maturity != null && receipt.product_details.fd.maturity.amount != null)
     ? receipt.product_details.fd.maturity.amount
     : receipt.fd_maturity_amount
+)`
+const FD_TENURE_MONTHS_AQL = `(
+  (receipt.product_details != null && receipt.product_details.fd != null && receipt.product_details.fd.deposit != null && receipt.product_details.fd.deposit.tenure_months != null && TO_STRING(receipt.product_details.fd.deposit.tenure_months) != "")
+    ? TO_NUMBER(receipt.product_details.fd.deposit.tenure_months)
+    : ((receipt.fd_tenure_months != null && TO_STRING(receipt.fd_tenure_months) != "")
+      ? TO_NUMBER(receipt.fd_tenure_months)
+      : null)
+)`
+const INSURANCE_ISSUE_DATE_AQL = `(
+  (receipt.product_details != null && receipt.product_details.insurance != null && receipt.product_details.insurance.coverage != null && receipt.product_details.insurance.coverage.policy_start_date != null && TO_STRING(receipt.product_details.insurance.coverage.policy_start_date) != "")
+    ? receipt.product_details.insurance.coverage.policy_start_date
+    : ((receipt.insurance_date_of_issue != null && TO_STRING(receipt.insurance_date_of_issue) != "")
+      ? receipt.insurance_date_of_issue
+      : null)
 )`
 const FD_IS_CUMULATIVE_AQL = `(
   (receipt.product_details != null && receipt.product_details.fd != null && receipt.product_details.fd.scheme != null && receipt.product_details.fd.scheme.is_cumulative != null)
@@ -247,6 +270,10 @@ export async function runFdMaturityReport(user, query) {
       sip_end_date: ${SIP_END_DATE_AQL},
       sip_is_perpetual: ${SIP_IS_PERPETUAL_AQL},
       fd_deposit_date: ${FD_DEPOSIT_DATE_AQL},
+      fd_tenure_months: ${FD_TENURE_MONTHS_AQL},
+      bond_tenure_months: ${BOND_TENURE_MONTHS_AQL},
+      bond_issue_date: ${BOND_ISSUE_DATE_AQL},
+      insurance_date_of_issue: ${INSURANCE_ISSUE_DATE_AQL},
       maturity_date: mat_date,
       type: ${SCHEME_TYPE_AQL},
       fd_payout_frequency: ${FD_PAYOUT_AQL},

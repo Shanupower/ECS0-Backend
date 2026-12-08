@@ -122,18 +122,44 @@ function resolveSipEndDate(row = {}) {
   return ''
 }
 
-/** MIS "Months" — derived from start/end dates on the row, not stored installment counts. */
+/** MIS "Months" — uses bond_tenure_months for Bond/NCD rows, else derived from start/end dates (with FD tenure & receipt_date fallbacks). */
 export function computeMisMonthsFromRow(row = {}) {
-  const start = firstYmd(
+  if (row.bond_tenure_months != null && row.bond_tenure_months !== '') {
+    const bondTenure = Number(row.bond_tenure_months)
+    if (Number.isFinite(bondTenure) && bondTenure > 0) return bondTenure
+  }
+  const productStart = firstYmd(
     row.sip_start_date,
     row.start_date,
     row.swp_start_date,
     row.stp_start_date,
     row.fd_deposit_date,
-    row.fd_booking_date
+    row.fd_booking_date,
+    row.bond_issue_date,
+    row.insurance_date_of_issue
   )
   const end = resolveSipEndDate(row)
-  return computeMonthsBetweenDates(start, end)
+  if (productStart && end) {
+    const fromProductDates = computeMonthsBetweenDates(productStart, end)
+    if (fromProductDates != null) return fromProductDates
+  }
+  if (row.fd_tenure_months != null && row.fd_tenure_months !== '') {
+    const fdTenure = Number(row.fd_tenure_months)
+    if (Number.isFinite(fdTenure) && fdTenure > 0) return fdTenure
+  }
+  const fallbackStart = firstYmd(row.receipt_date, row.date)
+  return computeMonthsBetweenDates(fallbackStart, end)
+}
+
+/** Compute Bond/NCD maturity date (YYYY-MM-DD) by adding tenure months to the receipt date. */
+export function computeBondMaturityDate(receiptDate, tenureMonths) {
+  const startStr = firstYmd(receiptDate)
+  if (!startStr) return null
+  const months = Number(tenureMonths)
+  if (!Number.isFinite(months) || months <= 0) return null
+  const start = ymdToUtcDate(startStr)
+  if (!start) return null
+  return toYmd(addMonths(start, Math.round(months)))
 }
 
 /** Display end date for SIP rows, including computed perpetual end dates. */

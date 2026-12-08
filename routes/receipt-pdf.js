@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url'
 import { q, getCollection } from '../config/database.js'
 import { requireAuth } from '../middleware/auth.js'
 import { normalizeReceiptCategory } from '../utils/receipt-category.js'
+import { isUserOnReceiptApprovalTeam } from '../services/approval-team-access.js'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -669,7 +670,7 @@ router.get('/:id/pdf', requireAuth, async (req, res) => {
       req.user.emp_code &&
       String(receiptEmpCode).trim().toLowerCase() === String(req.user.emp_code).trim().toLowerCase()
 
-    if (!(isAdmin || sameUserId || sameEmpCode)) {
+    if (!(isAdmin || sameUserId || sameEmpCode || (await isUserOnReceiptApprovalTeam(rawReceipt, req.user)))) {
       return res.status(403).json({ error: 'forbidden' })
     }
 
