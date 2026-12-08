@@ -148,8 +148,10 @@ function isCreator(receipt, user) {
 
 function isTeamMember(team, user) {
   if (!team || !user) return false
-  const uid = user.sub || user._key
-  return Array.isArray(team.member_ids) && team.member_ids.includes(uid)
+  const uid = String(user.sub ?? user._key ?? '').trim()
+  if (!uid) return false
+  if (team.lead_user_id != null && String(team.lead_user_id) === uid) return true
+  return Array.isArray(team.member_ids) && team.member_ids.some((m) => String(m) === uid)
 }
 
 // ---------------------------------------------------------------------------

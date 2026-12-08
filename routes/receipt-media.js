@@ -4,6 +4,7 @@ import path from 'path'
 import { q, getBranchIdentifiersForFilter } from '../config/database.js'
 import { requireAuth } from '../middleware/auth.js'
 import { uploadMultiple, uploadsDir } from '../middleware/upload.js'
+import { isUserOnReceiptApprovalTeam } from '../services/approval-team-access.js'
 
 const router = express.Router()
 
@@ -34,6 +35,12 @@ async function canAccessReceiptMedia(req, receipt) {
   return false
 }
 
+/** Admin, creator, same emp_code, same branch, or member of an approval team on this receipt */
+async function canViewReceiptMedia(req, receipt) {
+  if (await canAccessReceiptMedia(req, receipt)) return true
+  return isUserOnReceiptApprovalTeam(receipt, req.user)
+}
+
 /**
  * Approval-evidence uploads are narrower than general receipt media:
  * only admins, the receipt creator, and members of the team currently
@@ -50,15 +57,7 @@ async function canUploadApprovalEvidence(req, receipt) {
     return true
   }
   // Current team member
-  if (receipt.current_team_id) {
-    const rows = await q(
-      'FOR t IN teams FILTER t._key == @k LIMIT 1 RETURN { member_ids: t.member_ids }',
-      { k: String(receipt.current_team_id) }
-    )
-    const members = rows[0]?.member_ids || []
-    if (members.map(String).includes(uid)) return true
-  }
-  return false
+  return isUserOnReceiptApprovalTeam(receipt, req.user, { currentOnly: true })
 }
 
 const receiptMetaReturn = `{
@@ -67,6 +66,8 @@ const receiptMetaReturn = `{
       emp_code: receipt.emp_code,
       branch: receipt.branch,
       current_team_id: receipt.current_team_id,
+      approved_by_team_ids: receipt.approved_by_team_ids,
+      stage_history: receipt.stage_history,
       files: receipt.files
     }`
 
@@ -187,7 +188,7 @@ router.get('/:id/media', requireAuth, async (req, res) => {
     }
     
     const receipt = receiptRows[0]
-    if (!(await canAccessReceiptMedia(req, receipt))) {
+    if (!(await canViewReceiptMedia(req, receipt))) {
       return res.status(403).json({ error: 'forbidden' })
     }
     
@@ -244,7 +245,7 @@ router.get('/:id/media/:mediaId', requireAuth, async (req, res) => {
     }
     
     const receipt = receiptRows[0]
-    if (!(await canAccessReceiptMedia(req, receipt))) {
+    if (!(await canViewReceiptMedia(req, receipt))) {
       return res.status(403).json({ error: 'forbidden' })
     }
     

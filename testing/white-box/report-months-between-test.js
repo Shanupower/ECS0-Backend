@@ -55,4 +55,44 @@ assert.equal(
   12
 )
 
+assert.equal(
+  computeMisMonthsFromRow({
+    bond_tenure_months: 36
+  }),
+  36
+)
+
+assert.equal(
+  computeMisMonthsFromRow({
+    bond_issue_date: '2024-05-01',
+    maturity_date: '2027-05-01'
+  }),
+  36
+)
+
+assert.equal(
+  computeMisMonthsFromRow({
+    fd_tenure_months: 24,
+    receipt_date: '2025-01-01',
+    maturity_date: '2027-01-01'
+  }),
+  24
+)
+
+assert.equal(
+  computeMisMonthsFromRow({
+    insurance_date_of_issue: '2024-06-01',
+    maturity_date: '2029-06-01'
+  }),
+  60
+)
+
+assert.equal(
+  computeMisMonthsFromRow({
+    receipt_date: '2025-03-01',
+    maturity_date: '2026-09-01'
+  }),
+  18
+)
+
 console.log('[White Box] report months-between tests passed')

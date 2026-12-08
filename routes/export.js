@@ -5,6 +5,7 @@ import { uploadCsv } from '../middleware/upload.js'
 import { normalizeReceiptCategory } from '../utils/receipt-category.js'
 import { appendExportCategoryQuery, appendMfTxnTypeToExportQuery } from '../utils/receipt-filters.js'
 import { effectiveDateExprAql, normalizeDateForCompareAql } from '../utils/date-basis.js'
+import { CC_AQL, SI_AQL } from '../utils/receipt-aggregates.js'
 import { buildExportMeta, sendCsvReport, sendXlsxReport, fixUtf8Mojibake } from '../services/reports/report-export.js'
 
 const router = express.Router()
@@ -182,8 +183,8 @@ router.get('/receipts', requireAuth, async (req, res) => {
         created_at: receipt.created_at,
         status: receipt.is_deleted ? 'deleted' : 'active',
         notes: receipt.notes || '',
-        cc: receipt.collection_credit || receipt.cc || 0,
-        si: receipt.service_income || receipt.si || 0
+        cc: (${CC_AQL}),
+        si: (${SI_AQL})
       }
     `
     
@@ -376,8 +377,8 @@ router.get('/transactions', requireAuth, async (req, res) => {
         bond_issuer_name_raw: (receipt.product_details != null && receipt.product_details.bond != null && receipt.product_details.bond.issuer != null && receipt.product_details.bond.issuer.name != null) ? receipt.product_details.bond.issuer.name : receipt.bond_issuer_name,
         insurance_issuer_raw: (receipt.product_details != null && receipt.product_details.insurance != null && receipt.product_details.insurance.issuer != null && receipt.product_details.insurance.issuer.name != null) ? receipt.product_details.insurance.issuer.name : receipt.issuer_company,
         investment_amount: (receipt.transaction != null && receipt.transaction.amount != null) ? receipt.transaction.amount : (receipt.product_details != null && receipt.product_details.fd != null && receipt.product_details.fd.deposit != null && receipt.product_details.fd.deposit.amount != null) ? receipt.product_details.fd.deposit.amount : receipt.investment_amount,
-        cc: receipt.collection_credit || receipt.cc || 0,
-        si: receipt.service_income || receipt.si || 0,
+        cc: (${CC_AQL}),
+        si: (${SI_AQL}),
         status: receipt.status || 'Pending',
         transaction_type: receipt.transaction_type || receipt.txn_type || null,
         transaction_type_canonical: (receipt.transaction != null && receipt.transaction.type != null && receipt.transaction.type != "") ? receipt.transaction.type : ((receipt.txn_type != null && receipt.txn_type != "") ? receipt.txn_type : ((receipt.transaction_type != null && receipt.transaction_type != "") ? receipt.transaction_type : receipt.mode)),

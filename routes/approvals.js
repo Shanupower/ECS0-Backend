@@ -3,6 +3,7 @@ import { q } from '../config/database.js'
 import { requireAuth } from '../middleware/auth.js'
 import { ensureTaskSetup } from '../config/tasks-collections.js'
 import { buildReceiptScopeFilter } from '../services/reports/receipt-scope-filter.js'
+import { getUserApprovalTeamIds } from '../services/approval-team-access.js'
 
 const router = express.Router()
 
@@ -40,28 +41,18 @@ function appendReceiptDateRangeFilters(bindVars, from, to) {
   return parts
 }
 
-async function getCurrentUserBranch(userId) {
-  const rows = await q(`
-    FOR u IN users FILTER u._key == @id LIMIT 1
-    RETURN { branch: u.branch, emp_code: u.emp_code, role: u.role }
-  `, { id: userId })
-  return rows[0] || null
-}
-
 async function buildTaskScope(req) {
-  const { role, sub, emp_code } = req.user
-  if (role === 'admin') return { filterAql: '', bindVars: {} }
-  if (role === 'manager') {
-    const me = await getCurrentUserBranch(sub)
-    if (!me?.branch) return { filterAql: 'FILTER 1 == 0', bindVars: {} }
-    return {
-      filterAql: 'FILTER task.branch == @scope_branch',
-      bindVars: { scope_branch: me.branch }
-    }
+  const { role, sub } = req.user
+  if (role === 'admin') return { filterAql: '', bindVars: {}, teamIds: [] }
+
+  const teamIds = await getUserApprovalTeamIds(sub)
+  if (!teamIds.length) {
+    return { filterAql: 'FILTER 1 == 0', bindVars: {}, teamIds: [] }
   }
   return {
-    filterAql: `FILTER task.assignee_id == @scope_uid OR task.assignee_emp_code == @scope_emp OR task.assigned_by_id == @scope_uid OR @scope_uid IN (task.watchers || [])`,
-    bindVars: { scope_uid: sub, scope_emp: emp_code || '' }
+    filterAql: 'FILTER task.team_id IN @scope_team_ids',
+    bindVars: { scope_team_ids: teamIds },
+    teamIds
   }
 }
 
@@ -276,9 +267,10 @@ router.get('/summary', requireAuth, async (req, res) => {
       completed_in_range: 0
     }
 
-    // Count completed receipts within the selected receipt date range matching user scope
-    const { filterConditions: receiptScopeConditions, bindVars: receiptScopeBind } = await buildReceiptScopeFilter(req.user, req.query)
-    const completedBind = { ...receiptScopeBind }
+    // Count completed receipts within the selected receipt date range:
+    // - admin: respects existing receipt scope
+    // - non-admin: only receipts completed/approved by the user's approval team(s)
+    const completedBind = {}
     const completedDateParts = []
     if (from) {
       completedBind.comp_from = from
@@ -288,23 +280,48 @@ router.get('/summary', requireAuth, async (req, res) => {
       completedBind.comp_to = to
       completedDateParts.push(`rDateNorm <= @comp_to`)
     }
-    const completedConditions = [
-      'receipt.is_deleted != true',
-      'receipt.status == "Completed"',
-      ...receiptScopeConditions,
-      ...completedDateParts
-    ]
-    const completedFilterClause = `FILTER ${completedConditions.join(' AND ')}\n`
 
-    const completedRecent = await q(`
-      FOR receipt IN receipts
-        LET rDate = (receipt.date != null && receipt.date != "" ? receipt.date : (receipt.receipt_date != null && receipt.receipt_date != "" ? receipt.receipt_date : SUBSTRING(receipt.created_at, 0, 10)))
-        LET rDateNorm = SUBSTRING(TO_STRING(rDate), 0, 10)
-        ${completedFilterClause}
-        COLLECT WITH COUNT INTO c
-        RETURN c
-    `, completedBind)
-    statusCards.completed_in_range = completedRecent[0] || 0
+    if (req.user.role === 'admin') {
+      const { filterConditions: receiptScopeConditions, bindVars: receiptScopeBind } = await buildReceiptScopeFilter(req.user, req.query)
+      Object.assign(completedBind, receiptScopeBind)
+      const completedConditions = [
+        'receipt.is_deleted != true',
+        'receipt.status == "Completed"',
+        ...receiptScopeConditions,
+        ...completedDateParts
+      ]
+      const completedFilterClause = `FILTER ${completedConditions.join(' AND ')}\n`
+      const completedRecent = await q(`
+        FOR receipt IN receipts
+          LET rDate = (receipt.date != null && receipt.date != "" ? receipt.date : (receipt.receipt_date != null && receipt.receipt_date != "" ? receipt.receipt_date : SUBSTRING(receipt.created_at, 0, 10)))
+          LET rDateNorm = SUBSTRING(TO_STRING(rDate), 0, 10)
+          ${completedFilterClause}
+          COLLECT WITH COUNT INTO c
+          RETURN c
+      `, completedBind)
+      statusCards.completed_in_range = completedRecent[0] || 0
+    } else if (scope.teamIds?.length > 0) {
+      completedBind.comp_uid = String(req.user.sub)
+      completedBind.comp_team_ids = scope.teamIds
+      const completedConditions = [
+        'receipt.is_deleted != true',
+        'receipt.status == "Completed"',
+        '(receipt.status_updated_by == @comp_uid OR LENGTH(INTERSECTION(receipt.approved_by_team_ids || [], @comp_team_ids)) > 0)',
+        ...completedDateParts
+      ]
+      const completedFilterClause = `FILTER ${completedConditions.join(' AND ')}\n`
+      const completedRecent = await q(`
+        FOR receipt IN receipts
+          LET rDate = (receipt.date != null && receipt.date != "" ? receipt.date : (receipt.receipt_date != null && receipt.receipt_date != "" ? receipt.receipt_date : SUBSTRING(receipt.created_at, 0, 10)))
+          LET rDateNorm = SUBSTRING(TO_STRING(rDate), 0, 10)
+          ${completedFilterClause}
+          COLLECT WITH COUNT INTO c
+          RETURN c
+      `, completedBind)
+      statusCards.completed_in_range = completedRecent[0] || 0
+    } else {
+      statusCards.completed_in_range = 0
+    }
 
     const teamNameById = Object.fromEntries(teams.map(t => [String(t._key), t.name]))
     const byTeamMap = new Map()

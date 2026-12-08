@@ -23,6 +23,7 @@ import { requireAuth } from '../middleware/auth.js'
 import { ensureTaskSetup } from '../config/tasks-collections.js'
 import { getAppConfig } from './app-config.js'
 import { publishEvent } from '../services/task-events.js'
+import { getUserApprovalTeamIds } from '../services/approval-team-access.js'
 
 const router = express.Router()
 
@@ -116,18 +117,39 @@ async function resolveAssignee(aid, currentUser) {
 async function buildScope(req) {
   const { role, sub, emp_code } = req.user
   if (role === 'admin') return { filterAql: '', bindVars: {} }
+
+  const teamIds = await getUserApprovalTeamIds(sub)
+
   if (role === 'manager') {
     const me = await getCurrentUserBranch(sub)
-    if (!me?.branch) return { filterAql: 'FILTER false', bindVars: {} }
+    const clauses = []
+    const bindVars = {}
+    if (me?.branch) {
+      clauses.push("(task.kind != 'receipt_approval' AND task.branch != null AND UPPER(TRIM(task.branch)) == @__branchNorm)")
+      bindVars.__branchNorm = normalizeBranch(me.branch)
+    }
+    if (teamIds.length > 0) {
+      clauses.push("(task.kind == 'receipt_approval' AND task.team_id IN @__teamIds)")
+      bindVars.__teamIds = teamIds
+    }
+    if (!clauses.length) return { filterAql: 'FILTER false', bindVars: {} }
     return {
-      filterAql: 'FILTER task.branch != null && UPPER(TRIM(task.branch)) == @__branchNorm',
-      bindVars: { __branchNorm: normalizeBranch(me.branch) }
+      filterAql: `FILTER (${clauses.join(' OR ')})`,
+      bindVars
     }
   }
-  // employee/branch: own (assignee) or created (assigner) or watching
+  // employee/branch: own non-approval tasks + receipt_approval tasks ONLY for their approval team(s)
+  const clauses = [
+    "(task.kind != 'receipt_approval' AND (task.assignee_id == @__sub OR task.assignee_emp_code == @__emp OR task.assigned_by_id == @__sub OR @__sub IN (task.watchers OR [])))"
+  ]
+  const bindVars = { __sub: String(sub), __emp: emp_code || '' }
+  if (teamIds.length > 0) {
+    clauses.push("(task.kind == 'receipt_approval' AND task.team_id IN @__teamIds)")
+    bindVars.__teamIds = teamIds
+  }
   return {
-    filterAql: 'FILTER task.assignee_id == @__sub OR task.assignee_emp_code == @__emp OR task.assigned_by_id == @__sub OR @__sub IN (task.watchers OR [])',
-    bindVars: { __sub: sub, __emp: emp_code || '' }
+    filterAql: `FILTER (${clauses.join(' OR ')})`,
+    bindVars
   }
 }
 
@@ -136,7 +158,7 @@ async function ensureCanAccess(id, req, { write = false } = {}) {
   if (!tasks.length) return { ok: false, code: 404, detail: 'Task not found' }
   const scope = await buildScope(req)
   const rows = await q(`
-    FOR t IN tasks FILTER t._key == @id ${scope.filterAql}
+    FOR task IN tasks FILTER task._key == @id ${scope.filterAql}
     LIMIT 1 RETURN true
   `, { id, ...scope.bindVars })
   if (!rows.length) return { ok: false, code: 403, detail: 'Access denied', task: tasks[0] }

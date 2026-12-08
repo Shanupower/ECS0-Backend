@@ -59,6 +59,12 @@ import {
   sendBranchCategoryCsvReport,
   sendBranchCategoryPdfReport
 } from '../services/reports/branch-category-report.js'
+import {
+  runBranchCcReport,
+  sendBranchCcXlsxReport,
+  sendBranchCcCsvReport,
+  sendBranchCcPdfReport
+} from '../services/reports/branch-cc-report.js'
 
 const router = express.Router()
 
@@ -96,6 +102,14 @@ const REPORT_REGISTRY = [
     title: 'Branch & Category-wise Report',
     description: 'Branch-wise performance across product categories with applications and total amounts.',
     path: '/api/reports/branch-category-summary',
+    icon: 'Building2',
+    group: 'Operational Reports'
+  },
+  {
+    id: 'branch-cc-report',
+    title: 'Branch CC Report',
+    description: 'All brancheswith receipt counts, CC collection totals',
+    path: '/api/reports/branch-cc-report',
     icon: 'Building2',
     group: 'Operational Reports'
   },
@@ -252,8 +266,8 @@ const categorySummaryRow = (r) => [r.product_category ?? '', r.issuer_name ?? ''
 const sipHeaders = ['Date', 'Product', 'Issuer', 'Client ID', 'Client Name', 'Folio', 'Scheme', 'SIP Amount', 'CC', 'SI', 'Frequency', 'Period', 'Month', 'Start Date', 'End Date', 'Last Installment Date', 'Branch Code', 'RM Code', 'Receipt Number', 'Status']
 const sipRow = (r) => [r.date ?? '', r.product_category ?? '', r.issuer ?? '', r.client_id ?? '', r.client_name ?? '', r.folio ?? '', r.scheme ?? '', r.sip_amount ?? 0, r.collection_credit ?? 0, r.incentive_amount ?? '', r.frequency ?? '', r.period ?? '', r.months ?? '', r.start_date ?? '', r.end_date ?? '', r.last_installment_date ?? '', r.branch_code ?? '', r.emp_code ?? '', r.receipt_number ?? '', r.status ?? '']
 
-const fdMaturityHeaders = ['Receipt Date', 'Maturity Date', 'Product Category', 'Issuer', 'Scheme', 'Tenure/Period', 'Month', 'Type', 'FD Payout Frequency', 'Client ID', 'Client Name', 'Address', 'Amount', 'Maturity Amount', 'CC', 'SI', 'Branch Code', 'RM Code', 'Receipt Number', 'Status']
-const fdMaturityRow = (r) => [r.receipt_date ?? '', r.maturity_date ?? '', r.product_category ?? '', r.issuer ?? '', r.scheme_name ?? '', r.period ?? '', r.months ?? '', r.type ?? '', r.fd_payout_frequency ?? '', r.client_id ?? '', r.client_name ?? '', r.client_address ?? '', r.amount ?? 0, r.maturity_amount ?? '', r.collection_credit ?? 0, r.incentive_amount ?? '', r.branch_code ?? '', r.emp_code ?? '', r.receipt_number ?? '', r.status ?? '']
+const fdMaturityHeaders = ['Receipt Date', 'Maturity Date', 'Product Category', 'Issuer', 'Scheme', 'Month', 'Type', 'FD Payout Frequency', 'Client ID', 'Client Name', 'Address', 'Amount', 'Maturity Amount', 'CC', 'SI', 'Branch Code', 'RM Code', 'Receipt Number', 'Status']
+const fdMaturityRow = (r) => [r.receipt_date ?? '', r.maturity_date ?? '', r.product_category ?? '', r.issuer ?? '', r.scheme_name ?? '', r.months ?? '', r.type ?? '', r.fd_payout_frequency ?? '', r.client_id ?? '', r.client_name ?? '', r.client_address ?? '', r.amount ?? 0, r.maturity_amount ?? '', r.collection_credit ?? 0, r.incentive_amount ?? '', r.branch_code ?? '', r.emp_code ?? '', r.receipt_number ?? '', r.status ?? '']
 
 const pendingHeaders = ['Receipt Number', 'Client', 'Product', 'Amount', 'Stage', 'Assigned', 'Created At', 'Days Pending', 'As Of']
 const pendingRow = (r) => [r.receipt_number ?? '', r.client_name ?? '', r.product_type ?? '', r.amount ?? 0, r.current_stage ?? '', r.assigned_to ?? '', r.created_at ?? '', r.days_pending ?? '', r.as_of ?? '']
@@ -483,6 +497,24 @@ router.get('/branch-category-summary', async (req, res) => {
     res.json(data)
   } catch (e) {
     console.error('[reports] branch-category-summary', e)
+    res.status(500).json({ error: 'server_error', detail: String(e.message || e) })
+  }
+})
+
+router.get('/branch-cc-report', async (req, res) => {
+  try {
+    const fmt = exportFormat(req.reportQuery)
+    const data = await runBranchCcReport(req.user, req.reportQuery)
+    if (fmt) {
+      const meta = exportMetaFromQuery('branch-cc-report', req.reportQuery)
+      if (fmt === 'xlsx') await sendBranchCcXlsxReport(res, 'branch_cc_report', data, meta)
+      else if (fmt === 'pdf') await sendBranchCcPdfReport(res, 'branch_cc_report', data, meta)
+      else sendBranchCcCsvReport(res, 'branch_cc_report', data, meta)
+      return
+    }
+    res.json(data)
+  } catch (e) {
+    console.error('[reports] branch-cc-report', e)
     res.status(500).json({ error: 'server_error', detail: String(e.message || e) })
   }
 })
