@@ -59,6 +59,10 @@ jobs:
           npm i
 
           echo "--- Frontend: pull + npm i"
+          # After an EC2 reboot, resurrect saved PM2 processes before stopping/restarting process 0.
+          if [ "$(pm2 jlist 2>/dev/null || echo '[]')" = "[]" ]; then
+            pm2 resurrect || true
+          fi
           # Stop frontend process before git clean/reset to avoid race with Vite temp files.
           pm2 stop 0 || true
           cd "/home/ubuntu/ECS0"
@@ -75,7 +79,7 @@ jobs:
           npm i
 
           echo "--- PM2 restart"
-          pm2 restart 0
+          pm2 restart 0 || pm2 start npm --name "Dev-ECS-Frontend" --cwd "/home/ubuntu/ECS0" -- run dev -- --host
 
           echo "--- PM2 restart backend (ensure production start, not --watch)"
           pm2 delete "Dev-ECS-Backend" || true
