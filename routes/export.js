@@ -138,10 +138,10 @@ async function resolveBranchesFromImportTokens(branchParts, resolveBranchName) {
   }
 }
 
-// Export receipts to CSV
+// Export receipts (Excel by default; pass ?format=csv for legacy CSV)
 router.get('/receipts', requireAuth, async (req, res) => {
   try {
-    const { from, to, branch_code, date_basis } = req.query
+    const { from, to, branch_code, date_basis, format } = req.query
     const dateExpr = effectiveDateExprAql(date_basis)
     const dateKey = normalizeDateForCompareAql(dateExpr)
     let query = `
@@ -242,9 +242,13 @@ router.get('/receipts', requireAuth, async (req, res) => {
       from,
       to
     })
-    sendCsvReport(res, 'receipts', headers, rows, meta)
+    if (String(format || '').toLowerCase() === 'csv') {
+      sendCsvReport(res, 'receipts', headers, rows, meta)
+      return
+    }
+    await sendXlsxReport(res, 'receipts', headers, rows, meta)
   } catch (error) {
-    console.error('CSV export error:', error)
+    console.error('Receipts export error:', error)
     res.status(500).json({ error: 'server_error', detail: 'Failed to export receipts' })
   }
 })
@@ -367,6 +371,9 @@ router.get('/transactions', requireAuth, async (req, res) => {
         pan: (receipt.investor != null && receipt.investor.pan != null) ? receipt.investor.pan : receipt.pan,
         product_category: (receipt.product != null && receipt.product.category != null) ? receipt.product.category : receipt.product_category,
         fd_issuer_type: (receipt.product_details != null && receipt.product_details.fd != null && receipt.product_details.fd.issuer != null && receipt.product_details.fd.issuer.type != null) ? receipt.product_details.fd.issuer.type : receipt.fd_issuer_type,
+        bond_issuer_type: (receipt.product_details != null && receipt.product_details.bond != null && receipt.product_details.bond.issuer != null && receipt.product_details.bond.issuer.type != null) ? receipt.product_details.bond.issuer.type : (receipt.bond_issuer_type || receipt.issuer_category || null),
+        bond_category: (receipt.product_details != null && receipt.product_details.bond != null && receipt.product_details.bond.scheme != null && receipt.product_details.bond.scheme.category != null) ? receipt.product_details.bond.scheme.category : (receipt.bond_category || null),
+        bond_sub_category: (receipt.product_details != null && receipt.product_details.bond != null && receipt.product_details.bond.scheme != null && receipt.product_details.bond.scheme.sub_category != null) ? receipt.product_details.bond.scheme.sub_category : (receipt.bond_sub_category || null),
         scheme_name: (receipt.product != null && receipt.product.name != null) ? receipt.product.name : receipt.scheme_name,
         folio_policy_no: receipt.folio_policy_no,
         fd_application_number: (receipt.product_details != null && receipt.product_details.fd != null && receipt.product_details.fd.application != null && receipt.product_details.fd.application.number != null) ? receipt.product_details.fd.application.number : receipt.fd_application_number,
@@ -401,7 +408,16 @@ router.get('/transactions', requireAuth, async (req, res) => {
         fd_issuer_type: r.fd_issuer_type
       }
       const normalized = normalizeReceiptCategory(receiptLike)
-      const normalizedCategory = normalized?.product?.category ?? normalized?.product_category ?? r.product_category
+      let normalizedCategory = normalized?.product?.category ?? normalized?.product_category ?? r.product_category
+      if (String(normalizedCategory || '').trim().toUpperCase() === 'BOND') {
+        const issuerType = String(r.bond_issuer_type || '').trim().toLowerCase()
+        const bCat = String(r.bond_category || '').trim()
+        const bSub = String(r.bond_sub_category || '').trim()
+        const bScheme = String(r.scheme_name || '').trim()
+        if (issuerType === 'ncd' || /\bncd\b/i.test(bCat) || /\bncd\b/i.test(bSub) || /\bncd\b/i.test(bScheme)) {
+          normalizedCategory = 'NCD'
+        }
+      }
       return { ...r, product_category: normalizedCategory }
     })
     const resolveBranchName = await buildBranchNameResolver()
@@ -442,42 +458,38 @@ router.get('/transactions', requireAuth, async (req, res) => {
     }
 
     const headers = [
-      'Receipt Number', 'Receipt Date', 'Branch', 'Employee Code',
+      'Receipt Date', 'Receipt Number', 'Branch', 'Employee Code',
       'Investor ID', 'Investor Name', 'PAN', 'Product Category', 'Issuer',
-      'Scheme / Product', 'Folio / Policy / App No',
-      'Investment Amount', 'CC', 'SI', 'Status',
-      'Transaction Type', 'Mode', 'Switch From', 'Switch To',
-      'Entry Mode', 'Channel', 'Reference No', 'Txn Date',
-      'Instrument Type', 'Instrument No', 'Instrument Date',
-      'Bank Name', 'Bank Branch', 'Txn Account Last4', 'Txn Notes'
+      'Scheme / Product', 'Investment Amount', 'CC',
+      'Transaction Type', 'Status', 'Switch From', 'Switch To',
+      'Entry Mode', 'Txn Date', 'Instrument Type',
+      'Reference No', 'Folio / Policy / App No'
     ]
+
+    const resolveReferenceNo = (payment, legacy, entryMode) => {
+      const ref = String(payment.reference_no ?? legacy.reference_no ?? '').trim()
+      if (ref) return fixUtf8Mojibake(ref)
+      const isOthers = String(entryMode || '').trim().toLowerCase() === 'others'
+      const notes = String(payment.notes ?? legacy.notes ?? '').trim()
+      if (isOthers && notes) return fixUtf8Mojibake(notes)
+      const instrumentNo = String(payment.instrument?.number ?? '').trim()
+      if (instrumentNo) return fixUtf8Mojibake(instrumentNo)
+      return notes ? fixUtf8Mojibake(notes) : ''
+    }
 
     const buildRowArray = (r) => {
       const payment = r.payment || {}
       const legacy = r.transaction_details || {}
       const entryMode = fixUtf8Mojibake(payment.entry_mode ?? legacy.entry_mode ?? '')
-      const channel = fixUtf8Mojibake(payment.channel ?? legacy.channel ?? '')
-      const referenceNo = fixUtf8Mojibake(payment.reference_no ?? legacy.reference_no ?? '')
+      const referenceNo = resolveReferenceNo(payment, legacy, entryMode)
       const txnDate = payment.transaction_date ?? legacy.txn_date ?? ''
       const instrumentType = fixUtf8Mojibake(payment.instrument?.type ?? '')
-      const instrumentNo = fixUtf8Mojibake(payment.instrument?.number ?? '')
-      const instrumentDate = payment.instrument?.date ?? ''
-      const bankName = fixUtf8Mojibake(payment.instrument?.bank?.name ?? legacy.bank_name ?? '')
-      const bankBranch = fixUtf8Mojibake(payment.instrument?.bank?.branch ?? legacy.bank_branch ?? '')
-      const accountLast4 = payment.account_last4 ?? legacy.account_last4 ?? ''
-      const notes = fixUtf8Mojibake(payment.notes ?? legacy.notes ?? '')
-      const siVal = req.user.role === 'admin' ? (r.si || 0) : ''
-
-      const rawMode = String(r.mode || '').trim()
-      const modeDisplay =
-        rawMode === 'Lumpsum' || rawMode === 'LumpSum' || rawMode === 'Lump Sum' ? 'Lump Sum' :
-        (rawMode === 'Switch Over' || rawMode === 'SwitchOver' || rawMode === 'SWITCH_OVER' || rawMode === 'switch_over' ? 'Switch Over' : rawMode)
 
       const txnTypeOut = fixUtf8Mojibake(r.transaction_type_canonical || r.transaction_type || r.txn_type || '')
 
       return [
-        fixUtf8Mojibake(r.receipt_no || ''),
         r.date || '',
+        fixUtf8Mojibake(r.receipt_no || ''),
         fixUtf8Mojibake(resolveBranchName(r.branch || '')),
         fixUtf8Mojibake(r.emp_code || ''),
         fixUtf8Mojibake(r.investor_id || ''),
@@ -486,26 +498,17 @@ router.get('/transactions', requireAuth, async (req, res) => {
         fixUtf8Mojibake(r.product_category || ''),
         fixUtf8Mojibake(resolveExportIssuer(r)),
         fixUtf8Mojibake(resolveExportScheme(r)),
-        fixUtf8Mojibake(resolveExportFolioApp(r)),
         resolveExportAmount(r),
         r.cc || 0,
-        siVal,
-        r.status || 'Pending',
         txnTypeOut,
-        modeDisplay || '',
+        r.status || 'Pending',
         r.switch_from || '',
         r.switch_to || '',
         entryMode,
-        channel,
-        referenceNo,
         txnDate,
         instrumentType,
-        instrumentNo,
-        instrumentDate,
-        bankName,
-        bankBranch,
-        accountLast4,
-        notes
+        referenceNo,
+        fixUtf8Mojibake(resolveExportFolioApp(r))
       ]
     }
 
@@ -536,23 +539,15 @@ router.get('/transactions', requireAuth, async (req, res) => {
           folio_policy_app_no: resolveExportFolioApp(r),
           investment_amount: resolveExportAmount(r),
           cc: r.cc || 0,
-          si: req.user.role === 'admin' ? (r.si || 0) : null,
           status: r.status || 'Pending',
           transaction_type: r.transaction_type_canonical || r.transaction_type || '',
           mode: modeDisplay || '',
           switch_from: r.switch_from || '',
           switch_to: r.switch_to || '',
           entry_mode: payment.entry_mode ?? legacy.entry_mode ?? '',
-          channel: payment.channel ?? legacy.channel ?? '',
-          reference_no: payment.reference_no ?? legacy.reference_no ?? '',
+          reference_no: resolveReferenceNo(payment, legacy, payment.entry_mode ?? legacy.entry_mode ?? ''),
           txn_date: payment.transaction_date ?? legacy.txn_date ?? '',
-          instrument_type: payment.instrument?.type ?? '',
-          instrument_no: payment.instrument?.number ?? '',
-          instrument_date: payment.instrument?.date ?? '',
-          bank_name: payment.instrument?.bank?.name ?? legacy.bank_name ?? '',
-          bank_branch: payment.instrument?.bank?.branch ?? legacy.bank_branch ?? '',
-          account_last4: payment.account_last4 ?? legacy.account_last4 ?? '',
-          notes: payment.notes ?? legacy.notes ?? ''
+          instrument_type: payment.instrument?.type ?? ''
         }
       })
       res.setHeader('Content-Type', 'application/json; charset=utf-8')
@@ -611,9 +606,13 @@ router.get('/customers', requireAuth, requireRole('admin'), requireMasterKey, as
     const dataRows = customers.map((customer) => customerToCsvRow(customer, resolveBranchName))
 
     const meta = buildExportMeta({ reportTitle: 'Customer Master' })
-    sendCsvReport(res, 'customers', CUSTOMER_CSV_HEADERS, dataRows, meta)
+    if (String(req.query.format || '').toLowerCase() === 'csv') {
+      sendCsvReport(res, 'customers', CUSTOMER_CSV_HEADERS, dataRows, meta)
+      return
+    }
+    await sendXlsxReport(res, 'customers', CUSTOMER_CSV_HEADERS, dataRows, meta)
   } catch (error) {
-    console.error('CSV export error:', error)
+    console.error('Customers export error:', error)
     res.status(500).json({ error: 'server_error', detail: 'Failed to export customers' })
   }
 })
@@ -810,9 +809,13 @@ router.get('/users', requireAuth, requireRole('admin'), async (req, res) => {
     ])
 
     const meta = buildExportMeta({ reportTitle: 'Users Export' })
-    sendCsvReport(res, 'users', headers, dataRows, meta)
+    if (String(req.query.format || '').toLowerCase() === 'csv') {
+      sendCsvReport(res, 'users', headers, dataRows, meta)
+      return
+    }
+    await sendXlsxReport(res, 'users', headers, dataRows, meta)
   } catch (error) {
-    console.error('CSV export error:', error)
+    console.error('Users export error:', error)
     res.status(500).json({ error: 'server_error', detail: 'Failed to export users' })
   }
 })
@@ -848,10 +851,46 @@ router.get('/branches', requireAuth, requireRole('admin'), async (req, res) => {
     ])
 
     const meta = buildExportMeta({ reportTitle: 'Branches Export' })
-    sendCsvReport(res, 'branches', headers, dataRows, meta)
+    if (String(req.query.format || '').toLowerCase() === 'csv') {
+      sendCsvReport(res, 'branches', headers, dataRows, meta)
+      return
+    }
+    await sendXlsxReport(res, 'branches', headers, dataRows, meta)
   } catch (error) {
-    console.error('CSV export error:', error)
+    console.error('Branches export error:', error)
     res.status(500).json({ error: 'server_error', detail: 'Failed to export branches' })
+  }
+})
+
+// Generic authenticated tabular Excel export (used for client-assembled tables like Tasks Reports & CC/SI Rules)
+router.post('/xlsx', requireAuth, async (req, res) => {
+  try {
+    const { filename, reportTitle, from, to, headers, rows } = req.body || {}
+    if (!Array.isArray(headers) || headers.length === 0 || headers.length > 100) {
+      return res.status(400).json({ error: 'validation_error', detail: 'headers must be a non-empty array' })
+    }
+    if (!Array.isArray(rows) || rows.length > 50000) {
+      return res.status(400).json({ error: 'validation_error', detail: 'rows must be an array' })
+    }
+    const safeBase = String(filename || 'export')
+      .replace(/\.xlsx$/i, '')
+      .replace(/[^a-zA-Z0-9._-]+/g, '_')
+      .slice(0, 80) || 'export'
+    const cleanHeaders = headers.map((h) => fixUtf8Mojibake(String(h ?? '')))
+    const cleanRows = rows.map((row) =>
+      Array.isArray(row)
+        ? row.map((v) => (typeof v === 'string' ? fixUtf8Mojibake(v) : (v ?? '')))
+        : []
+    )
+    const meta = buildExportMeta({
+      reportTitle: reportTitle || safeBase,
+      from: from || undefined,
+      to: to || undefined
+    })
+    await sendXlsxReport(res, safeBase, cleanHeaders, cleanRows, meta)
+  } catch (error) {
+    console.error('Table Excel export error:', error)
+    res.status(500).json({ error: 'server_error', detail: 'Failed to generate Excel file' })
   }
 })
 
