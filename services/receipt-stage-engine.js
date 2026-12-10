@@ -141,9 +141,12 @@ export async function resolveIntakeTeam(receipt) {
 function isAdmin(user) { return user?.role === 'admin' }
 
 function isCreator(receipt, user) {
-  if (!user) return false
-  return receipt.user_id === user.sub || receipt.user_id === user._key
-    || (receipt.emp_code && user.emp_code && receipt.emp_code === user.emp_code)
+  if (!receipt || !user) return false
+  const uid = String(user.sub ?? user._key ?? '').trim()
+  if (uid && receipt.user_id != null && String(receipt.user_id).trim() === uid) return true
+  const recEmp = String(receipt.emp_code || receipt.employee?.code || '').trim().toLowerCase()
+  const userEmp = String(user.emp_code || '').trim().toLowerCase()
+  return !!(recEmp && userEmp && recEmp === userEmp)
 }
 
 function isTeamMember(team, user) {
@@ -745,14 +748,19 @@ function findOpenHistoryIndex(history, cycleId, teamKey) {
 }
 
 /**
- * Edit-lock rule (replaces the legacy `status !== 'Pending'` rule in receipts.js):
- *   - Draft / Needs Changes -> creator may edit freely.
- *   - Any other status      -> only admin may edit (and only with an audit reason; caller enforces the header check).
+ * Edit-lock rule:
+ *   - Admin -> may always edit.
+ *   - Completed (or configured final status label) -> admin only.
+ *   - Any non-completed status (Draft, Pending, Needs Changes, or in-flight with an approval team)
+ *     -> creator may edit their own receipt; manager/branch user may edit receipts in their branch.
  */
-export function isReceiptEditable(receipt, user) {
+export function isReceiptEditable(receipt, user, { finalLabel = DEFAULT_FINAL_LABEL, sameBranch = false } = {}) {
   if (!receipt || !user) return false
   if (isAdmin(user)) return true
-  if (TERMINAL_STATUSES.has(receipt.status) && isCreator(receipt, user)) return true
+  const status = String(receipt.status || '').trim()
+  if (status === DEFAULT_FINAL_LABEL || (finalLabel && status === finalLabel)) return false
+  if (isCreator(receipt, user)) return true
+  if ((user.role === 'manager' || user.role === 'branch') && sameBranch) return true
   return false
 }
 

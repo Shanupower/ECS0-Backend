@@ -65,6 +65,8 @@ const receiptMetaReturn = `{
       user_id: receipt.user_id,
       emp_code: receipt.emp_code,
       branch: receipt.branch,
+      status: receipt.status,
+      deleted_at: receipt.deleted_at,
       current_team_id: receipt.current_team_id,
       approved_by_team_ids: receipt.approved_by_team_ids,
       stage_history: receipt.stage_history,
@@ -91,6 +93,10 @@ router.post('/:id/media', requireAuth, uploadMultiple, async (req, res) => {
     
     const receipt = receiptRows[0]
 
+    if (receipt.deleted_at) {
+      return res.status(400).json({ error: 'receipt_deleted', detail: 'Cannot upload documents to a deleted receipt' })
+    }
+
     // `category` is optional. When the caller marks an upload as
     // `approval_evidence`, we apply the stricter creator/current-team/admin
     // gate and stamp the extra audit fields onto each file record.
@@ -101,12 +107,24 @@ router.post('/:id/media', requireAuth, uploadMultiple, async (req, res) => {
       if (!(await canUploadApprovalEvidence(req, receipt))) {
         return res.status(403).json({ error: 'forbidden', detail: 'Only the creator, current team members, or admins can attach approval evidence' })
       }
-    } else if (!(await canAccessReceiptMedia(req, receipt))) {
-      return res.status(403).json({ error: 'forbidden' })
+    } else {
+      if (receipt.status === 'Completed' && req.user.role !== 'admin') {
+        return res.status(403).json({ error: 'forbidden', detail: 'Additional documents cannot be uploaded once a receipt is Completed (admin only)' })
+      }
+      if (!(await canViewReceiptMedia(req, receipt))) {
+        return res.status(403).json({ error: 'forbidden', detail: 'You do not have permission to upload documents to this receipt' })
+      }
     }
 
     if (!req.files || req.files.length === 0) {
       return res.status(400).json({ error: 'no_files_uploaded' })
+    }
+
+    const docLabel = typeof req.body?.doc_label === 'string' ? req.body.doc_label.trim().slice(0, 80) : ''
+    const docNote = typeof req.body?.doc_note === 'string' ? req.body.doc_note.trim().slice(0, 300) : ''
+    const docMeta = {
+      ...(docLabel ? { doc_label: docLabel } : {}),
+      ...(docNote ? { doc_note: docNote } : {})
     }
 
     const approvalMeta = isApprovalEvidence ? {
@@ -134,6 +152,7 @@ router.post('/:id/media', requireAuth, uploadMultiple, async (req, res) => {
         mime_type: file.mimetype,
         uploaded_by: req.user.sub,
         uploaded_at: new Date().toISOString(),
+        ...docMeta,
         ...approvalMeta
       }
 

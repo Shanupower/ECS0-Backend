@@ -1801,6 +1801,55 @@ router.get('/:id', requireAuth, async (req, res) => {
   }
 })
 
+async function isUserInReceiptBranch(receipt, user) {
+  const receiptBranch = receipt?.branch
+  if (!receiptBranch || !user) return false
+  const userBranch = user.role === 'branch'
+    ? (user.branch_code || user.branch)
+    : await getUserBranch(user.sub)
+  if (!userBranch) return false
+
+  const [recIds, userIds] = await Promise.all([
+    getBranchIdentifiersForFilter(receiptBranch),
+    getBranchIdentifiersForFilter(userBranch)
+  ])
+  if (recIds.length && userIds.length) {
+    const recSet = new Set(recIds.map((x) => String(x).trim().toLowerCase()))
+    if (userIds.some((x) => recSet.has(String(x).trim().toLowerCase()))) return true
+  }
+  const normRec = String(normalizeBranchName(receiptBranch) || receiptBranch).trim().toLowerCase()
+  const normUser = String(normalizeBranchName(userBranch) || userBranch).trim().toLowerCase()
+  return !!(normRec && normUser && normRec === normUser)
+}
+
+async function checkReceiptEditAccess(receipt, user) {
+  if (user?.role === 'admin') return { ok: true }
+  const cfg = await getAppConfig().catch(() => null)
+  const finalLabel = cfg?.receipt_final_status_label || 'Completed'
+  const status = String(receipt?.status || 'Pending').trim()
+  if (status === 'Completed' || status === finalLabel) {
+    return {
+      ok: false,
+      httpStatus: 409,
+      error: 'cannot_edit_completed',
+      detail: 'Completed receipts can only be edited by an Administrator.'
+    }
+  }
+  const sameBranch = (user?.role === 'manager' || user?.role === 'branch')
+    ? await isUserInReceiptBranch(receipt, user)
+    : false
+  const editable = isReceiptEditable(receipt, user, { finalLabel, sameBranch })
+  if (!editable) {
+    return {
+      ok: false,
+      httpStatus: 403,
+      error: 'forbidden',
+      detail: 'Only admins, the receipt creator, or the branch manager can edit this receipt before it is completed.'
+    }
+  }
+  return { ok: true }
+}
+
 // Update receipt
 router.patch('/:id', requireAuth, async (req, res) => {
   const id = req.params.id
@@ -1820,25 +1869,14 @@ router.patch('/:id', requireAuth, async (req, res) => {
     (own[0].receipt && typeof own[0].receipt === 'object' ? own[0].receipt.product?.category : null) ??
     null
   const existingReceipt = own[0].receipt || {}
-  const isOwner = String(own[0].user_id) === String(req.user.sub)
-  const isAdmin = req.user.role === 'admin'
 
-  // Edit-lock: when the approval workflow is active, only creator-in-Draft/Needs Changes
-  // (or admin) may edit. While the flag is off, keep the legacy admin/owner/Pending rule.
-  const flagOn = await approvalFlagOn()
-  if (flagOn) {
-    const editable = isReceiptEditable(
-      { _key: own[0].id, user_id: own[0].user_id, emp_code: own[0].emp_code, status: currentStatus },
-      req.user
-    )
-    if (!editable) {
-      return res.status(403).json({ error: 'forbidden', detail: 'Receipt is locked; only the creator may edit while it is Draft or Needs Changes' })
-    }
-  } else {
-    const isPending = currentStatus === 'Pending'
-    if (!(isAdmin || isOwner || isPending)) {
-      return res.status(403).json({ error: 'forbidden', detail: 'Only admins, owners, or pending receipts can be edited' })
-    }
+  // Allow admin always; before Completed, allow the creator or the branch manager/branch account.
+  const editAccess = await checkReceiptEditAccess(
+    { ...existingReceipt, _key: own[0].id, user_id: own[0].user_id, emp_code: own[0].emp_code, status: currentStatus },
+    req.user
+  )
+  if (!editAccess.ok) {
+    return res.status(editAccess.httpStatus).json({ error: editAccess.error, detail: editAccess.detail })
   }
 
   const allowed = [
@@ -1866,22 +1904,6 @@ router.patch('/:id', requireAuth, async (req, res) => {
     }
   }
 
-  // Enforce transaction-details immutability once status is not Pending
-  // Admins can always edit; other users can only edit when status is Pending
-  if (currentStatus !== 'Pending' && req.user?.role !== 'admin') {
-    const transactionKeys = [
-      'mode', 'txn_type', 'from_text', 'to_text', 'units_or_amount',
-      'instrument_type', 'instrument_no', 'instrument_date', 'bank_name', 'bank_branch',
-      'transaction_details', 'entry_mode', 'transaction_channel', 'transaction_reference_no', 'txn_date', 'account_last4', 'transaction_notes'
-    ]
-    const attemptingTxnUpdate = transactionKeys.some(key => Object.prototype.hasOwnProperty.call(updates, key))
-    if (attemptingTxnUpdate) {
-      return res.status(400).json({
-        error: 'transaction_locked',
-        detail: 'Transaction details cannot be modified once the receipt status is not Pending'
-      })
-    }
-  }
   if (Object.keys(updates).length === 0) return res.status(400).json({ error: 'no_updates' })
 
   // Keep nested structures in sync with edited flat fields so edits are visible everywhere.
@@ -1958,6 +1980,48 @@ router.patch('/:id', requireAuth, async (req, res) => {
         ...stp,
         to_scheme_name: hasOwn('stp_target_scheme_name') ? (d.stp_target_scheme_name ?? null) : (stp.to_scheme_name ?? null),
         to_scheme_code: hasOwn('stp_target_scheme_code') ? (d.stp_target_scheme_code ?? null) : (stp.to_scheme_code ?? null)
+      }
+    }
+  }
+
+  const switchFieldTouched = [
+    'switch_from_scheme_name',
+    'switch_from_scheme_code',
+    'switch_to_scheme_name',
+    'switch_to_scheme_code',
+    'switch_type',
+    'switch_value'
+  ].some(hasOwn)
+
+  if (switchFieldTouched) {
+    const baseTxn = (updates.transaction && typeof updates.transaction === 'object')
+      ? updates.transaction
+      : ((existingReceipt.transaction && typeof existingReceipt.transaction === 'object') ? existingReceipt.transaction : {})
+    const sw = (baseTxn.switch_over && typeof baseTxn.switch_over === 'object') ? baseTxn.switch_over : {}
+    const nextFromName = hasOwn('switch_from_scheme_name') ? (d.switch_from_scheme_name || null) : (sw.from_scheme_name ?? null)
+    const nextToName = hasOwn('switch_to_scheme_name') ? (d.switch_to_scheme_name || null) : (sw.to_scheme_name ?? null)
+    const fromNameChanged = hasOwn('switch_from_scheme_name') && String(nextFromName || '').trim() !== String(sw.from_scheme_name || '').trim()
+    const toNameChanged = hasOwn('switch_to_scheme_name') && String(nextToName || '').trim() !== String(sw.to_scheme_name || '').trim()
+    const nextFromCode = hasOwn('switch_from_scheme_code')
+      ? (d.switch_from_scheme_code || null)
+      : (fromNameChanged ? null : (sw.from_scheme_code ?? null))
+    const nextToCode = hasOwn('switch_to_scheme_code')
+      ? (d.switch_to_scheme_code || null)
+      : (toNameChanged ? null : (sw.to_scheme_code ?? null))
+
+    if (fromNameChanged && !hasOwn('switch_from_scheme_code')) updates.switch_from_scheme_code = null
+    if (toNameChanged && !hasOwn('switch_to_scheme_code')) updates.switch_to_scheme_code = null
+
+    updates.transaction = {
+      ...baseTxn,
+      switch_over: {
+        ...sw,
+        from_scheme_code: nextFromCode,
+        from_scheme_name: nextFromName,
+        to_scheme_code: nextToCode,
+        to_scheme_name: nextToName,
+        type: hasOwn('switch_type') ? (d.switch_type || null) : (sw.type ?? null),
+        value: hasOwn('switch_value') ? (d.switch_value ?? null) : (sw.value ?? null)
       }
     }
   }
@@ -2137,7 +2201,11 @@ router.patch('/:id', requireAuth, async (req, res) => {
   }
 
   // Dynamically recalculate Collection Credit (CC) and Service Income (SI) if relevant fields changed
-  const ccSiFieldTouched = ['investment_amount', 'amount', 'product_category', 'scheme_name', 'txn_type', 'date'].some(hasOwn)
+  const ccSiFieldTouched = [
+    'investment_amount', 'amount', 'product_category', 'scheme_name', 'txn_type', 'date',
+    'switch_from_scheme_name', 'switch_from_scheme_code', 'switch_to_scheme_name', 'switch_to_scheme_code',
+    'stp_target_scheme_name', 'stp_target_scheme_code'
+  ].some(hasOwn)
   const explicitCC = d.collection_credit ?? d.cc_amount ?? d.cc
   const explicitSI = d.service_income ?? d.si_amount ?? d.si
   const hasExplicitCC = explicitCC !== undefined && explicitCC !== null && explicitCC !== '' && !isNaN(Number(explicitCC))
@@ -2562,11 +2630,12 @@ const updateReceiptHandler = async (req, res) => {
 
     const receipt = rows[0]
 
-    // Check permissions / state: Completed receipts can only be edited by Admin
-    if (receipt.status === 'Completed' && req.user?.role !== 'admin') {
-      return res.status(409).json({
-        error: 'cannot_edit_completed',
-        detail: 'Completed receipts can only be edited by an Administrator.'
+    // Check permissions / state: admin always; before Completed, creator or branch manager/branch account.
+    const editAccess = await checkReceiptEditAccess(receipt, req.user)
+    if (!editAccess.ok) {
+      return res.status(editAccess.httpStatus).json({
+        error: editAccess.error,
+        detail: editAccess.detail
       })
     }
 
