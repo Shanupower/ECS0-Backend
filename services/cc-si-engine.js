@@ -397,11 +397,14 @@ export async function evaluateReceiptCCSI(receipt, preloadedRules = null) {
             FILTER s.scheme_code IN @codes 
                OR s.scheme_name IN @names 
                OR LOWER(s.scheme_name) IN @lowerNames
+               OR s.display_name IN @names
+               OR LOWER(s.display_name) IN @lowerNames
             RETURN { 
               scheme_code: s.scheme_code, 
               cc: s.cc, 
               si: s.si, 
-              name: s.scheme_name 
+              name: s.scheme_name,
+              display_name: s.display_name
             }
           `, { codes, names, lowerNames })
 
@@ -413,6 +416,10 @@ export async function evaluateReceiptCCSI(receipt, preloadedRules = null) {
             if (row.name) {
               schemeMap[String(row.name)] = row
               schemeMap[String(row.name).toLowerCase()] = row
+            }
+            if (row.display_name) {
+              schemeMap[String(row.display_name)] = row
+              schemeMap[String(row.display_name).toLowerCase()] = row
             }
           }
         } catch (err) {
@@ -491,6 +498,8 @@ export async function evaluateReceiptCCSI(receipt, preloadedRules = null) {
             FILTER s.scheme_code IN @codes 
                OR s.scheme_name IN @names 
                OR LOWER(s.scheme_name) IN @lowerNames
+               OR s.display_name IN @names
+               OR LOWER(s.display_name) IN @lowerNames
             LIMIT 1
             RETURN { cc: s.cc, si: s.si, name: s.scheme_name }
           `, { codes, names, lowerNames })

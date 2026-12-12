@@ -29,7 +29,7 @@ async function expireNFOs() {
     const expiredSchemes = await q(`
       FOR scheme IN mf_schemes
       FILTER scheme.is_nfo == true
-      FILTER scheme.nfo_validity != null
+      FILTER scheme.nfo_validity != null AND scheme.nfo_validity != ""
       FILTER scheme.nfo_validity < @today
       UPDATE scheme WITH { is_nfo: false, nfo_validity: null } IN mf_schemes
       RETURN scheme.scheme_code
@@ -261,7 +261,7 @@ router.get('/amc/:amc_code', async (req, res) => {
     let schemes = await q(`
       FOR scheme IN mf_schemes
       FILTER scheme.amc_code == @amc_code
-      FILTER (scheme.is_nfo == false OR (scheme.is_nfo == true AND scheme.nfo_validity >= @today))
+      FILTER (scheme.is_nfo != true OR scheme.nfo_validity == null OR scheme.nfo_validity == "" OR scheme.nfo_validity >= @today)
       FILTER @includeInactive == true OR scheme.is_active != false
       SORT scheme.scheme_name
       RETURN scheme
@@ -496,8 +496,8 @@ router.post('/', requireAuth, requireRole('admin'), async (req, res) => {
       type,
       nav_latest: nav_latest || 0,
       nav_date: nav_date || null,
-      is_nfo: is_nfo || false,
-      nfo_validity: is_nfo ? nfo_validity : null,
+      is_nfo: Boolean(is_nfo),
+      nfo_validity: is_nfo && nfo_validity ? nfo_validity : null,
       cc: Number.isFinite(ccVal) ? ccVal : null,
       si: Number.isFinite(siVal) ? siVal : null,
       is_active: true,
@@ -680,9 +680,9 @@ router.post('/commit-variants', requireAuth, requireRole('admin'), async (req, r
           nav_date: null,
           cc: ccVal,
           si: siVal,
-          is_nfo: is_nfo || false,
-          nfo_validity: is_nfo ? nfo_validity : null,
-          is_active: is_nfo ? false : true, // NFO schemes start as inactive
+          is_nfo: Boolean(is_nfo),
+          nfo_validity: is_nfo && nfo_validity ? nfo_validity : null,
+          is_active: true,
           updated_at: new Date().toISOString()
         }
         
@@ -956,7 +956,7 @@ router.put('/:scheme_code', requireAuth, requireRole('admin'), async (req, res) 
     if (nav_latest !== undefined) updateData.nav_latest = nav_latest
     if (nav_date !== undefined) updateData.nav_date = nav_date
     if (is_nfo !== undefined) updateData.is_nfo = is_nfo
-    if (nfo_validity !== undefined) updateData.nfo_validity = is_nfo ? nfo_validity : null
+    if (nfo_validity !== undefined) updateData.nfo_validity = is_nfo && nfo_validity ? nfo_validity : null
     if (is_active !== undefined) updateData.is_active = is_active
     if (cc !== undefined) updateData.cc = cc !== null && cc !== '' ? Number(cc) : null
     if (si !== undefined) updateData.si = si !== null && si !== '' ? Number(si) : null

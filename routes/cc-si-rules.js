@@ -271,11 +271,17 @@ router.post('/evaluate', requireAuth, async (req, res) => {
       period_installments,
       stp_base,
       scheme_code,
+      scheme_name,
       source_scheme_code,
+      source_scheme_name,
       target_scheme_code,
+      target_scheme_name,
       switch_from_scheme_code,
+      switch_from_scheme_name,
       switch_to_scheme_code,
-      stp_target_scheme_code
+      switch_to_scheme_name,
+      stp_target_scheme_code,
+      stp_target_scheme_name
     } = req.body
 
     const result = await evaluateReceiptCCSI({
@@ -288,11 +294,17 @@ router.post('/evaluate', requireAuth, async (req, res) => {
       period_installments: period_installments || null,
       stp_base: stp_base || null,
       scheme_code: scheme_code || source_scheme_code || null,
+      scheme_name: scheme_name || source_scheme_name || null,
       source_scheme_code: source_scheme_code || scheme_code || null,
+      source_scheme_name: source_scheme_name || scheme_name || null,
       target_scheme_code: target_scheme_code || null,
+      target_scheme_name: target_scheme_name || null,
       switch_from_scheme_code: switch_from_scheme_code || source_scheme_code || null,
+      switch_from_scheme_name: switch_from_scheme_name || source_scheme_name || null,
       switch_to_scheme_code: switch_to_scheme_code || target_scheme_code || null,
+      switch_to_scheme_name: switch_to_scheme_name || target_scheme_name || null,
       stp_target_scheme_code: stp_target_scheme_code || target_scheme_code || null,
+      stp_target_scheme_name: stp_target_scheme_name || target_scheme_name || null,
       date: date || new Date().toISOString()
     })
     res.json(result)

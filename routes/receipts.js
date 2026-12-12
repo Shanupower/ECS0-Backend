@@ -186,8 +186,18 @@ router.post('/', requireAuth, uploadMultiple, async (req, res) => {
       serviceIncome = parseFloat(explicitSI)
     }
 
-    // 1. Evaluate via CC & SI Rule Engine (if explicit values were not provided)
-    if (!hasExplicitCC || !hasExplicitSI) {
+    // 1. Evaluate via CC & SI Rule Engine
+    // Always run when explicit values are missing, came from a rule preview (cc_si_rule_label), or both are 0
+    // so differential rules (e.g. Switch Over Target - Source floored at 0%) are authoritatively evaluated
+    // and set ccSiRuleId (preventing the scheme-percentage fallback below from overwriting a legitimate 0).
+    const shouldEvaluateRuleEngine =
+      !hasExplicitCC ||
+      !hasExplicitSI ||
+      Boolean(d.cc_si_rule_label) ||
+      collectionCredit === 0 ||
+      serviceIncome === 0
+
+    if (shouldEvaluateRuleEngine) {
       try {
         const evaluated = await evaluateReceiptCCSI({
           ...d,
@@ -197,10 +207,10 @@ router.post('/', requireAuth, uploadMultiple, async (req, res) => {
           date: date
         })
         if (evaluated && evaluated.rule_id) {
-          if (!hasExplicitCC) {
+          if (!hasExplicitCC || d.cc_si_rule_label || collectionCredit === 0) {
             collectionCredit = evaluated.cc_amount
           }
-          if (!hasExplicitSI) {
+          if (!hasExplicitSI || d.cc_si_rule_label || serviceIncome === 0) {
             serviceIncome = evaluated.si_amount
           }
           ccSiRuleId = evaluated.rule_id
@@ -216,8 +226,8 @@ router.post('/', requireAuth, uploadMultiple, async (req, res) => {
     }
 
 
-    // 2. Secondary fallback: calculate from scheme percentages if still 0
-    if (investmentAmount > 0 && collectionCredit === 0 && serviceIncome === 0) {
+    // 2. Secondary fallback: calculate from scheme percentages ONLY when no CC/SI rule matched
+    if (!ccSiRuleId && investmentAmount > 0 && collectionCredit === 0 && serviceIncome === 0) {
       try {
         if (productCategory === 'MF') {
           // Use target scheme for CC/SI when present (e.g. STP target, Switch To scheme); else primary scheme
@@ -2249,15 +2259,15 @@ router.patch('/:id', requireAuth, async (req, res) => {
       let ruleId = evaluated?.rule_id || null
       let ruleLabel = evaluated?.rule_label || null
 
-      // Proportional fallback: if rule engine returned 0 CC/SI but the receipt previously had CC/SI & old amount > 0
+      // Proportional fallback: ONLY when no CC/SI rule matched (don't overwrite a legitimate 0% floor result)
       const evalAmt = newAmt > 0 ? newAmt : oldAmt
-      if (calcCC === 0 && !hasExplicitCC && oldAmt > 0 && (Number(existingReceipt.collection_credit) > 0 || Number(existingReceipt.cc_amount) > 0)) {
+      if (!ruleId && calcCC === 0 && !hasExplicitCC && oldAmt > 0 && (Number(existingReceipt.collection_credit) > 0 || Number(existingReceipt.cc_amount) > 0)) {
         const oldCC = Number(existingReceipt.collection_credit ?? existingReceipt.cc_amount ?? 0)
         const oldRatio = oldCC / oldAmt
         calcCC = Math.round((evalAmt * oldRatio) * 100) / 100
         ruleLabel = `Proportional (${(oldRatio * 100).toFixed(2)}%)`
       }
-      if (calcSI === 0 && !hasExplicitSI && oldAmt > 0 && (Number(existingReceipt.service_income) > 0 || Number(existingReceipt.si_amount) > 0)) {
+      if (!ruleId && calcSI === 0 && !hasExplicitSI && oldAmt > 0 && (Number(existingReceipt.service_income) > 0 || Number(existingReceipt.si_amount) > 0)) {
         const oldSI = Number(existingReceipt.service_income ?? existingReceipt.si_amount ?? 0)
         const oldRatio = oldSI / oldAmt
         calcSI = Math.round((evalAmt * oldRatio) * 100) / 100
@@ -2676,8 +2686,8 @@ const updateReceiptHandler = async (req, res) => {
         console.warn('Failed to evaluate CC SI rules on edit:', evalErr.message)
       }
 
-      // Scheme-level fallback for updates if still 0
-      if (updateInvAmount > 0 && collectionCredit === 0 && serviceIncome === 0) {
+      // Scheme-level fallback for updates ONLY when no CC/SI rule matched
+      if (!ccSiRuleId && updateInvAmount > 0 && collectionCredit === 0 && serviceIncome === 0) {
         try {
           if ((productCategory === 'BOND' || productCategory === 'NCD')) {
             const issuerKey = d.bond_issuer_key || d.issuer_key || receipt.bond_issuer_key || receipt.product_details?.bond?.issuer?.key
